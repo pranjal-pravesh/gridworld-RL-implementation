@@ -1,0 +1,246 @@
+\documentclass[11pt, a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+
+\hypersetup{colorlinks=true, linkcolor=blue!60!black, citecolor=blue!60!black, urlcolor=blue!60!black}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[C]{\small\textit{MEL7118 Course Project Report}}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\title{
+    \vspace{-1cm}
+    \textbf{\Large MEL7118 / MCL775 Course Project Report} \\[0.4cm]
+    \large Comparative Study of Model-Free Control Algorithms on Gridworld
+}
+\author{
+    Pranjal Pravesh \\
+    \textit{2022ME22099}
+}
+\date{April 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+% =====================================================================
+% ABSTRACT
+% =====================================================================
+\begin{abstract}
+We compare Q-Learning, Expected SARSA, and Entropy-Regularized Q-Learning on an $8\times8$ stochastic GridWorld (Fox et al., 2016) with 15 blocked states, 9 actions, 30\% stochastic drift, and Gaussian cost noise. Each algorithm was trained for 1{,}500 episodes over 10 runs, with hyperparameters tuned via a two-round parameter sweep. Standard SARSA was found structurally unsuitable due to high-variance bootstrap targets from wall-hit penalties and replaced with Expected SARSA. All three algorithms converge to PE error $\approx 0.05\text{--}0.08$, with Expected SARSA converging fastest and Entropy-RL requiring the least exploration noise.
+\end{abstract}
+
+% =====================================================================
+% 1. INTRODUCTION
+% =====================================================================
+\section{Introduction}
+
+This project compares three model-free control algorithms on a stochastic GridWorld: Q-Learning (off-policy, greedy bootstrap), Expected SARSA (on-policy, policy-weighted bootstrap), and Entropy-Regularized Q-Learning (off-policy, soft-min bootstrap). These represent different approaches to the exploration--exploitation trade-off, and their relative performance highlights how bootstrap target variance and temperature scheduling affect learning in noisy environments.
+
+% =====================================================================
+% 2. PROBLEM SETUP
+% =====================================================================
+\section{Problem Setup}
+
+\subsection{GridWorld Environment}
+
+The environment is an $8\times8$ GridWorld based on Fox et al.\ (2016). State space: 64 cells, of which 15 are blocked and 1 is terminal, leaving 48 valid states. Action space: 9 actions (8 directional + stay).
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}{0.52\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{gridworld.pdf}
+        \caption{GridWorld environment. Numbers show optimal $V^*(s)$ values. Black cells are blocked; green cell (G) is the terminal state at position $(4,4)$.}
+        \label{fig:gridworld}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.35\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{actions.pdf}
+        \caption{The 9-action space. Actions 0--7 are directional; action~8 is stay.}
+        \label{fig:actions}
+    \end{minipage}
+\end{figure}
+
+\paragraph{Cost Structure.}
+Cost-minimization formulation: base step cost 1 + $\mathcal{N}(0, 0.04)$; wall-hit penalty 1000; drift cost 1; terminal cost 0.
+
+\paragraph{Transition Kernel.}
+30\% stochastic drift (5\% each for N/E/S/W, 2.5\% each for diagonals). Drift into walls or boundaries is cancelled.
+
+\paragraph{Terminal and Discount.}
+Terminal at $(4,4)$, $\gamma = 0.85$.
+
+\subsection{Objective}
+
+Learn a policy minimizing expected discounted cost $V^*(s) = \min_\pi \, \mathbb{E}[\sum_{t=0}^{T} \gamma^t c_t \mid s_0 = s]$. Optimal values $V^*(s)$ for all 48 states are known from the transition model (Figure~\ref{fig:gridworld}) and serve as the evaluation baseline.
+
+% =====================================================================
+% 3. ALGORITHMS IMPLEMENTED
+% =====================================================================
+\section{Algorithms Implemented}
+
+All three algorithms maintain a $64 \times 9$ Q-table and use TD(0) updates, differing in bootstrap target and exploration strategy. Action selection for all algorithms uses $\varepsilon$-greedy over a Boltzmann policy $\mu(a \mid s) = \exp(-\beta Q(s,a)) / Z$.
+
+\subsection{Q-Learning}
+
+Off-policy TD control \cite{watkins1992}, bootstrapping off the greedy action:
+\begin{equation}
+    Q(s,a) \;\leftarrow\; Q(s,a) + \alpha_t \Big[ c + \gamma \min_{a'} Q(s', a') - Q(s,a) \Big]
+\end{equation}
+The $\min$ operator can cause overoptimism bias in noisy environments (``winner's curse'' \cite{fox2016}).
+
+\paragraph{Tuned Hyperparameters:}
+\begin{itemize}[nosep]
+    \item $\beta$ schedule: linearly increasing from $\beta_{\min}=2.0$ to $\beta_{\max}=10.0$ over 1500 episodes
+    \item Initial exploration rate: $\varepsilon_0 = 0.3$, decayed by factor 0.9 per step within each episode
+    \item Learning rate: $\alpha_t(s,a) = 1/\text{count}(s,a)^{0.8}$ (Robbins--Monro decay)
+\end{itemize}
+
+\subsection{Expected SARSA}
+
+Standard SARSA \cite{rummery1994} bootstraps off a single sampled next-action $Q(s',a')$. In this environment, if $a'$ is a wall-hit ($Q \approx 1000$), the TD target explodes. We use Expected SARSA \cite{sutton2018}, which replaces the sample with the policy-weighted expectation:
+\begin{equation}
+    Q(s,a) \;\leftarrow\; Q(s,a) + \alpha_t \Big[ c + \gamma \sum_{a'} \mu(a' \mid s') \, Q(s', a') - Q(s,a) \Big]
+\end{equation}
+This has the same expected update as regular SARSA but strictly lower variance---wall-hit actions receive near-zero Boltzmann weight and are effectively filtered out. With a greedy policy, Expected SARSA reduces to Q-Learning.
+
+\textbf{Why not regular SARSA?} Regular SARSA diverged regardless of hyperparameters. Per-episode count resets: wall-hit costs get fresh high learning rates every episode, compounding without bound (signed error $>19$). Persistent counts: learning rate decays to $\sim$0.007 after 500 visits, freezing learning (PE plateau $\approx 0.43$). Expected SARSA eliminates this at the source.
+
+\paragraph{Tuned Hyperparameters:}
+\begin{itemize}[nosep]
+    \item $\beta$ schedule: $\beta_{\min}=2.0$ to $\beta_{\max}=10.0$ over 1500 episodes
+    \item Initial exploration rate: $\varepsilon_0 = 0.4$, decayed by factor 0.9 per step
+    \item Learning rate: $\alpha_t(s,a) = 1/\text{count}(s,a)^{0.8}$ (per-episode count, same as Q-Learning)
+\end{itemize}
+
+\subsection{Entropy-Regularized Q-Learning}
+
+Replaces the hard $\min$ with a soft-min (log-sum-exp) bootstrap \cite{fox2016}:
+\begin{equation}
+    V(s) = -\frac{1}{\beta} \log \sum_a \exp\!\big(-\beta \, Q(s,a)\big), \qquad
+    Q(s,a) \;\leftarrow\; Q(s,a) + \alpha_t \Big[ c + \gamma \, V(s') - Q(s,a) \Big]
+\end{equation}
+As $\beta \to \infty$, $V(s) \to \min_a Q(s,a)$, recovering Q-Learning. Small $\beta$ adds an entropy bonus that provides built-in exploration, mitigating the winner's curse.
+
+\textbf{Implementation note:} $\beta_{\min}$ too low (e.g., 0.1) gives $V_{\text{init}} = -\log(9)/\beta = -22.0$, destabilizing early TD targets. We require $\beta_{\min} \geq 2.0$ ($V_{\text{init}} = -1.1$).
+
+\paragraph{Tuned Hyperparameters:}
+\begin{itemize}[nosep]
+    \item $\beta$ schedule: $\beta_{\min}=2.5$ to $\beta_{\max}=7.0$ over 1500 episodes
+    \item Initial exploration rate: $\varepsilon_0 = 0.1$ (lower---entropy regularization provides built-in exploration)
+    \item Learning rate: $\alpha_t(s,a) = 1/\text{count}(s,a)^{0.8}$ (per-episode count)
+\end{itemize}
+
+% =====================================================================
+% 4. EXPERIMENTAL SETUP
+% =====================================================================
+\section{Experimental Setup}
+
+Shared settings: 1{,}500 episodes, 300 max steps/episode, 10 independent runs, $\gamma = 0.85$, $\alpha_t(s,a) = 1/\text{count}(s,a)^{0.8}$ (Robbins--Monro), $\varepsilon$ decayed by 0.9 per step within each episode. Per-algorithm hyperparameters ($\beta$ schedule, initial $\varepsilon$) were tuned via a two-round sweep: Round~1 tested 12 configs/algorithm, Round~2 refined around the best performers.
+
+\subsection{Performance Metrics}
+
+Three metrics, averaged over all 48 valid states: \textbf{(1) Signed relative error} $\frac{1}{N}\sum_s (V(s) - V^*(s))/V^*(s)$ --- direction of bias. \textbf{(2) Absolute relative error} $\frac{1}{N}\sum_s |V(s) - V^*(s)|/V^*(s)$ --- magnitude of value error. \textbf{(3) Policy evaluation error} $\frac{1}{N}\sum_s |V^\pi(s) - V^*(s)|/V^*(s)$ --- the primary metric; the learned policy is evaluated exactly using the known $P$ and $C$ matrices (iterative PE, threshold $10^{-5}$).
+
+\subsection{Fairness of Comparison}
+
+All algorithms share the same starting state per episode, same environment instance, independent Q-tables, per-algorithm tuned hyperparameters, and results averaged over 10 runs.
+
+% =====================================================================
+% 5. RESULTS
+% =====================================================================
+\section{Results}
+
+\subsection{Learning Curves}
+
+Figure~\ref{fig:comparison} shows the three performance metrics for all algorithms, averaged over 10 independent runs of 1{,}500 episodes each.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{comparison_all.pdf}
+    \caption{Comparison of all three algorithms across three metrics (10-run average). Left: Signed relative error. Center: Absolute relative error. Right: Policy evaluation error.}
+    \label{fig:comparison}
+\end{figure}
+
+All three algorithms converge, with Expected SARSA fastest in early episodes. Figure~\ref{fig:pe_zoom} zooms into the policy evaluation error.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.75\textwidth]{policy_eval_zoomed.pdf}
+    \caption{Policy evaluation error (zoomed, 10-run average). Expected SARSA converges fastest (reaches 0.08 by episode 300); all three converge to $\approx$0.06--0.08 by episode 1500.}
+    \label{fig:pe_zoom}
+\end{figure}
+
+Figure~\ref{fig:sweep} shows the parameter sweep results as heatmaps. Each cell shows the final policy evaluation error for a specific $(\beta_{\min}, \beta_{\max})$ and $\varepsilon_0$ combination, averaged over 3~runs.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{param_sweep.pdf}
+    \caption{Parameter sensitivity heatmaps (Expected SARSA). Green = low error (better). All three algorithms achieve PE in the 0.05--0.10 range with tuned parameters.}
+    \label{fig:sweep}
+\end{figure}
+
+\subsection{Discussion}
+
+\paragraph{Convergence Speed.}
+Expected SARSA reaches PE $< 0.10$ by episode~300, ahead of Q-Learning (~400) and Entropy-RL (~600). Its policy-weighted bootstrap tracks the improving behavior policy directly, avoiding Q-Learning's early overoptimism. By episode 1500, all converge to PE $\approx 0.06\text{--}0.08$---bootstrap target choice affects convergence speed more than asymptotic quality.
+
+\paragraph{Entropy Regularization.}
+Entropy-RL matches Q-Learning's asymptotic quality with much less exploration noise ($\varepsilon_0 = 0.1$ vs $0.3$), since the soft-min provides built-in exploration. However, it converges slowest and requires careful $\beta_{\min}$ scheduling to avoid the $V_{\text{init}}$ pathology described in Section~3.
+
+\paragraph{Parameter Sensitivity (Figure~\ref{fig:sweep}).}
+Q-Learning: PE 0.054--0.102; prefers wider $\beta$ ranges with lower $\varepsilon$. Entropy-RL: PE 0.065--0.119; most sensitive, especially to $\beta_{\min}$. Expected SARSA: PE 0.055--0.099; most robust, its policy-weighted bootstrap adapts naturally to exploration level.
+
+\paragraph{Summary.}
+Expected SARSA is the best overall---fastest convergence, strong asymptotic PE ($\approx 0.055$), and most robust to hyperparameters. Entropy-RL achieves the best asymptotic PE ($\approx 0.039$ in focused sweep) but converges slower and is more sensitive. Q-Learning is a reliable baseline (PE $\approx 0.048$).
+
+% =====================================================================
+% 6. USE OF LLMs
+% =====================================================================
+\section{Use of LLMs}
+
+An LLM was used for:
+\begin{itemize}[nosep]
+    \item \textbf{Fixing errors:} Debugging implementation issues during development.
+    \item \textbf{Understanding the codebase:} Interpreting the provided Jupyter notebook (.ipynb) to understand the environment and algorithm structure.
+    \item \textbf{Report generation:} Generating the \LaTeX{} code for this report.
+\end{itemize}
+
+% =====================================================================
+% 7. DIVISION OF WORK
+% =====================================================================
+\section{Division of Work}
+
+This project was completed individually. All implementation, experimentation, parameter tuning, analysis, and report writing were performed by the sole group member.
+
+% =====================================================================
+% REFERENCES
+% =====================================================================
+\begin{thebibliography}{9}
+\bibitem{fox2016}
+R.~Fox, A.~Pakman, and N.~Tishby, ``Taming the Noise in Reinforcement Learning via Soft Updates,'' in \textit{Proc.\ 32nd Conf.\ on Uncertainty in Artificial Intelligence (UAI)}, 2016.
+
+\bibitem{watkins1992}
+C.~J.~C.~H.~Watkins and P.~Dayan, ``Q-Learning,'' \textit{Machine Learning}, vol.~8, no.~3--4, pp.~279--292, 1992.
+
+\bibitem{rummery1994}
+G.~A.~Rummery and M.~Niranjan, ``On-line Q-learning using connectionist systems,'' Tech.\ Rep.\ CUED/F-INFENG/TR~166, Cambridge University, 1994.
+
+\bibitem{sutton2018}
+R.~S.~Sutton and A.~G.~Barto, \textit{Reinforcement Learning: An Introduction}, 2nd~ed.\ MIT Press, 2018.
+\end{thebibliography}
+
+\end{document}

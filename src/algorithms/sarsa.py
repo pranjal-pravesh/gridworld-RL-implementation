@@ -4,9 +4,16 @@ from .base import BaseAgent
 
 class SARSAAgent(BaseAgent):
     """
-    On-policy SARSA (Rummery & Niranjan, 1994).
-    TD target uses the *actual* next action chosen by the current policy,
-    making it on-policy unlike Q-Learning's greedy bootstrap.
+    Expected SARSA (Sutton & Barto, 2018, Section 6.6).
+
+    Instead of bootstrapping off a single sampled next-action (which can be a
+    catastrophic wall-hit), Expected SARSA uses the policy-weighted average:
+
+        Q(s,a) <- Q(s,a) + alpha * [c + gamma * E_pi[Q(s',a')] - Q(s,a)]
+
+    This eliminates the high-variance problem of regular SARSA in environments
+    with large penalties while remaining on-policy. Expected SARSA is strictly
+    better than regular SARSA: same expected update, lower variance.
     """
 
     def get_values(self):
@@ -17,25 +24,23 @@ class SARSAAgent(BaseAgent):
         s     = d[start_state]
         count = np.ones((self.n_states, self.n_actions))
 
-        # select first action before entering the loop (SARSA requirement)
-        a = self.select_action(s, epsilon)
-
         for _ in range(300):
+            a = self.select_action(s, epsilon)
             count[s, a] += 1
 
             obs, cost, done, _ = env.step(a)
             s_pr = d[(int(obs[0]), int(obs[1]))]
 
-            # decay epsilon then pick the NEXT action with the new epsilon
-            epsilon *= 0.9
-            a_pr    = self.select_action(s_pr, epsilon)
+            # Expected value under current policy at s'
+            expected_q = np.dot(self.mu[s_pr], self.Q[s_pr])
 
             lr = (1.0 / count[s, a]) ** 0.8
             self.Q[s, a] += lr * self.alpha * (
-                cost + self.gamma * self.Q[s_pr, a_pr] - self.Q[s, a]
+                cost + self.gamma * expected_q - self.Q[s, a]
             )
             self._boltzmann_policy(s, beta)
 
-            s, a = s_pr, a_pr
+            s        = s_pr
+            epsilon *= 0.9
             if done:
                 break
